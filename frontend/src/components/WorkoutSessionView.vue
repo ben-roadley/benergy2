@@ -92,7 +92,7 @@ async function init() {
     return
   }
 
-  if (ws.loadSaved() && ws.workout?.id === workoutId && ws.isActive) {
+  if (ws.loadSaved() && ws.workout?.id === workoutId) {
     if (ws.phase === PHASE.WARMUP) startCountUp(ws.warmupElapsed)
     else if (ws.phase === PHASE.REST) startCountDown(ws.restRemaining)
     loading.value = false

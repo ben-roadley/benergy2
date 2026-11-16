@@ -1,6 +1,8 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { fetchWorkout, submitWorkoutResults } from '@/services/workout'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { useAuthStore } from '@/stores/auth'
 
 export const PHASE = {
   WARMUP: 'warmup',
@@ -11,14 +13,26 @@ export const PHASE = {
 }
 
 const STORAGE_KEY = 'benergy-active-workout'
+const QUEUE_KEY = 'benergy-pending-results'
 
 export const useWorkoutStore = defineStore('workout', () => {
+  const auth = useAuthStore()
   const workout = ref(null)
   const phase = ref(PHASE.WARMUP)
   const currentStepIndex = ref(0)
   const results = ref([]) // { exerciseName, exerciseOrder, setOrder, totalSets, targetReps, targetWeight, actualReps, actualWeight }
   const warmupElapsed = ref(0)
   const restRemaining = ref(0)
+  const submissionId = ref(null)
+  const completedAt = ref(null)
+  const pendingResults = ref([])
+  const sendingResults = ref(false)
+  const submissionError = ref(null)
+  let pendingRequest = null
+
+  const pendingCount = computed(() => pendingResults.value.filter(
+    (entry) => entry.user_id == null || entry.user_id === auth.user?.id,
+  ).length)
 
   /**
    * Flatten a workout's exercises/sets into a linear sequence of steps.
@@ -76,6 +90,9 @@ export const useWorkoutStore = defineStore('workout', () => {
       results: results.value,
       warmupElapsed: warmupElapsed.value,
       restRemaining: restRemaining.value,
+      submissionId: submissionId.value,
+      completedAt: completedAt.value,
+      user_id: auth.user?.id,
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
   }
@@ -95,6 +112,8 @@ export const useWorkoutStore = defineStore('workout', () => {
       results.value = state.results
       warmupElapsed.value = state.warmupElapsed ?? 0
       restRemaining.value = state.restRemaining ?? 0
+      submissionId.value = state.submissionId ?? null
+      completedAt.value = state.completedAt ?? null
       return true
     } catch {
       localStorage.removeItem(STORAGE_KEY)
@@ -118,19 +137,16 @@ export const useWorkoutStore = defineStore('workout', () => {
    * @throws {Error} Rethrows errors from `fetchWorkout` so callers can handle them.
    */
   async function startWorkout(workoutId) {
-    try {
-      workout.value = await fetchWorkout(workoutId)
-      phase.value = PHASE.WARMUP
-      currentStepIndex.value = 0
-      results.value = []
-      warmupElapsed.value = 0
-      restRemaining.value = 0
-      save()
-      return workout.value
-    } catch (err) {
-      // Surface errors to caller so UI can react
-      throw err
-    }
+    workout.value = await fetchWorkout(workoutId)
+    phase.value = PHASE.WARMUP
+    currentStepIndex.value = 0
+    results.value = []
+    warmupElapsed.value = 0
+    restRemaining.value = 0
+    submissionId.value = crypto.randomUUID()
+    completedAt.value = null
+    save()
+    return workout.value
   }
 
   /**
@@ -157,9 +173,10 @@ export const useWorkoutStore = defineStore('workout', () => {
    * - Otherwise enters the rest phase and initializes rest timer.
    * @param {number} actualReps - Number of reps performed.
    * @param {number|null} actualWeight - Weight used (kg) or null.
-   * @returns {void}
+   * @returns {Promise<void>|void}
    */
   function confirmReps(actualReps, actualWeight) {
+    if (phase.value === PHASE.COMPLETE) return sendResults()
     results.value.push({
       ...currentStep.value,
       actualReps,
@@ -168,11 +185,10 @@ export const useWorkoutStore = defineStore('workout', () => {
 
     if (isLastStep.value) {
       phase.value = PHASE.COMPLETE
-      clearSaved()
-      // fire-and-forget; payload is enqueued to localStorage on repeated failure
-      sendResults().catch(() => {})
+      completedAt.value = new Date().toISOString()
+      return sendResults()
     } else {
-    restRemaining.value = currentStep.value.restTimeAfter
+      restRemaining.value = currentStep.value.restTimeAfter
       phase.value = PHASE.REST
       save()
     }
@@ -197,53 +213,131 @@ export const useWorkoutStore = defineStore('workout', () => {
     phase.value = PHASE.WARMUP
     currentStepIndex.value = 0
     results.value = []
+    submissionId.value = null
+    completedAt.value = null
     clearSaved()
   }
 
-  /**
-   * Submit collected workout results to the backend with retry and local enqueue on
-   * repeated failure.
-   * @returns {Promise<any>} Resolves with backend response, or rejects after retries.
-   */
-  async function sendResults() {
-    const payload = {
-      workout_id: workout.value.id,
-      workout_name: workout.value.name,
-      results: results.value.map((r) => ({
-        set_of_reps: r.setId,
-        nb_reps_target: r.targetReps,
-        nb_reps_actual: r.actualReps,
-        weight_actual: r.actualWeight ?? null,
-        weight_target: r.targetWeight ?? null,
-      })),
+  function readPendingResults() {
+    const raw = localStorage.getItem(QUEUE_KEY)
+    const queue = raw ? JSON.parse(raw) : []
+    if (!Array.isArray(queue) || queue.some(
+      (entry) => !entry?.payload?.workout_id || !Array.isArray(entry.payload.results),
+    )) {
+      throw new Error('Stored workout results could not be read. They have not been deleted.')
     }
-    const QUEUE_KEY = 'benergy-pending-results'
-    const maxAttempts = 3
-    const delay = (ms) => new Promise((res) => setTimeout(res, ms))
+    // Older queued sessions did not include an idempotency key or completion time.
+    return queue.map((entry) => ({
+      ...entry,
+      user_id: entry.user_id ?? auth.user?.id,
+      payload: {
+        ...entry.payload,
+        submission_id: entry.payload.submission_id ?? crypto.randomUUID(),
+        completed_at: entry.payload.completed_at ?? new Date(entry.ts ?? Date.now()).toISOString(),
+      },
+    }))
+  }
 
-    let attempt = 0
-    while (attempt < maxAttempts) {
-      try {
-        const resp = await submitWorkoutResults(payload)
-        return resp
-      } catch (err) {
-        attempt += 1
-        if (attempt >= maxAttempts) {
-          // enqueue payload for later retry
-          try {
-            const raw = localStorage.getItem(QUEUE_KEY)
-            const queue = raw ? JSON.parse(raw) : []
-            queue.push({ payload, ts: Date.now() })
-            localStorage.setItem(QUEUE_KEY, JSON.stringify(queue))
-          } catch (e) {
-            // ignore storage errors
-          }
-          // rethrow so callers can react
-          throw err
+  function persistPendingResults(queue) {
+    if (queue.length) {
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(queue))
+    } else {
+      localStorage.removeItem(QUEUE_KEY)
+    }
+    pendingResults.value = queue
+  }
+
+  function enqueueCompletedResults(state) {
+    const queue = readPendingResults()
+    const id = state.submissionId ?? crypto.randomUUID()
+    if (!queue.some((entry) => entry.payload.submission_id === id)) {
+      queue.push({
+        user_id: state.user_id ?? auth.user?.id,
+        ts: Date.now(),
+        payload: {
+          workout_id: state.workout.id,
+          submission_id: id,
+          completed_at: state.completedAt ?? new Date().toISOString(),
+          results: state.results.map((r) => ({
+            set_of_reps: r.setId,
+            exercise_order: r.exerciseOrder,
+            set_order: r.setOrder,
+            nb_reps_target: r.targetReps,
+            nb_reps_actual: r.actualReps,
+            weight_actual: r.actualWeight ?? null,
+            weight_target: r.targetWeight ?? null,
+          })),
+        },
+      })
+    }
+    persistPendingResults(queue)
+  }
+
+  async function sendResults() {
+    try {
+      submissionId.value ??= crypto.randomUUID()
+      completedAt.value ??= new Date().toISOString()
+      save()
+      enqueueCompletedResults({
+        workout: workout.value,
+        results: results.value,
+        submissionId: submissionId.value,
+        completedAt: completedAt.value,
+      })
+      clearSaved()
+    } catch (error) {
+      submissionError.value = `Could not save your results locally: ${error.message}. Keep this page open and retry.`
+      return
+    }
+    await retryPendingResults()
+  }
+
+  function retryPendingResults() {
+    if (pendingRequest) return pendingRequest
+    pendingRequest = flushPendingResults().finally(() => {
+      pendingRequest = null
+    })
+    return pendingRequest
+  }
+
+  async function flushPendingResults() {
+    sendingResults.value = true
+    submissionError.value = null
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY)
+      if (saved) {
+        const state = JSON.parse(saved)
+        if (state.phase === PHASE.COMPLETE) {
+          enqueueCompletedResults(state)
+          clearSaved()
         }
-        // backoff before next attempt
-        await delay(500 * attempt)
       }
+      persistPendingResults(readPendingResults())
+      for (const entry of [...pendingResults.value]) {
+        if (entry.user_id != null && entry.user_id !== auth.user?.id) continue
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await submitWorkoutResults(entry.payload)
+            break
+          } catch (error) {
+            const status = error.response?.status
+            if (attempt === 2 || (status >= 400 && status < 500)) throw error
+            await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)))
+          }
+        }
+        persistPendingResults(readPendingResults().filter(
+          (pending) => pending.payload.submission_id !== entry.payload.submission_id,
+        ))
+      }
+    } catch (error) {
+      submissionError.value = apiErrorMessage(
+        error,
+        error instanceof SyntaxError
+          ? 'Stored workout results could not be read. They have not been deleted.'
+          : error.message || 'Upload failed. Your results remain on this device. Sign in again or retry.',
+      )
+    } finally {
+      sendingResults.value = false
     }
   }
 
@@ -255,6 +349,9 @@ export const useWorkoutStore = defineStore('workout', () => {
     results,
     warmupElapsed,
     restRemaining,
+    pendingCount,
+    sendingResults,
+    submissionError,
     // Computed
     allSteps,
     currentStep,
@@ -271,5 +368,7 @@ export const useWorkoutStore = defineStore('workout', () => {
     loadSaved,
     save,
     clearSaved,
+    sendResults,
+    retryPendingResults,
   }
 })

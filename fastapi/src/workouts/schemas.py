@@ -1,11 +1,14 @@
 import datetime
+from uuid import UUID
 
 from pydantic import (
     AliasChoices,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
     computed_field,
+    field_validator,
     model_validator,
 )
 
@@ -96,13 +99,17 @@ class ExerciseWriteItem(BaseModel):
 
 class WorkoutUpdatePayload(BaseModel):
     name: str | None = None
-    description: str | None = None
+    description: str = ""
     exercises: list[ExerciseWriteItem] | None = None
 
+    @field_validator("description", mode="before")
+    @classmethod
+    def normalize_description(cls, value: str | None) -> str:
+        return "" if value is None else value
 
-class WorkoutPutPayload(BaseModel):
+
+class WorkoutPutPayload(WorkoutUpdatePayload):
     name: str
-    description: str | None = None
     exercises: list[ExerciseWriteItem]
 
 
@@ -146,13 +153,5 @@ class WorkoutResultItem(BaseModel):
 class WorkoutResultPayload(BaseModel):
     workout_id: int
     results: list[WorkoutResultItem]
-
-
-class WarmupSuggestionItem(BaseModel):
-    name: str
-    description: str
-
-
-class WarmupSuggestionsResponse(BaseModel):
-    suggestions: list[WarmupSuggestionItem]
-    generated_at: datetime.datetime
+    submission_id: UUID | None = None
+    completed_at: AwareDatetime | None = None

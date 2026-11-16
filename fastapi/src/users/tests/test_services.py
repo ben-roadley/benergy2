@@ -47,6 +47,7 @@ def sample_user():
     user.last_name = "User"
     user.date_joined = datetime.datetime.now(datetime.timezone.utc)
     user.last_login = None
+    user.users_userprofile = None
 
     user.model_dump.return_value = {
         "id": 1,
@@ -97,6 +98,20 @@ class TestGetUser:
         assert isinstance(result, UserWithPassword)
         assert result.id == 1
         mock_session.exec.assert_called_once()
+
+    def test_get_user_includes_profile_display_name(
+        self, mock_session, sample_user, sample_profile
+    ):
+        sample_user.users_userprofile = sample_profile
+        mock_session.exec.return_value.all.return_value = [sample_user]
+        result = get_user("testuser", mock_session)
+        assert result.display_name == "Test User Profile"
+
+    def test_get_user_without_profile_has_empty_display_name(
+        self, mock_session, sample_user
+    ):
+        mock_session.exec.return_value.all.return_value = [sample_user]
+        assert get_user("testuser", mock_session).display_name == ""
 
     def test_get_user_not_found(self, mock_session):
         """Test that ValueError is raised when user is not found."""

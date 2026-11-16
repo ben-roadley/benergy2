@@ -45,6 +45,7 @@ def sample_user():
     user.username = "brucio"
     user.email = "bruce.wayne@test.com"
     user.is_active = True
+    user.display_name = ""
     return user
 
 

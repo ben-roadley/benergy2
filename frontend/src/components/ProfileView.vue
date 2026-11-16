@@ -3,6 +3,8 @@ import { ref, watch, onMounted } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
 import { useProfileStore } from '@/stores/profile'
+import { apiErrorMessage } from '@/services/apiErrors'
+import { parseLocalDate, formatLocalDate } from '@/services/dates'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import InputNumber from 'primevue/inputnumber'
@@ -94,23 +96,11 @@ const form = ref({
 
 const saveError = ref(null)
 
-function parseApiError(e) {
-  const data = e?.response?.data
-  if (!data || typeof data !== 'object') return 'Failed to save profile. Please try again.'
-  const messages = []
-  for (const [field, errors] of Object.entries(data)) {
-    const label = field === 'non_field_errors' ? '' : `${field.replace(/_/g, ' ')}: `
-    const text = Array.isArray(errors) ? errors.join(' ') : String(errors)
-    messages.push(`${label}${text}`)
-  }
-  return messages.join('\n') || 'Failed to save profile. Please try again.'
-}
-
 function populateForm(profile) {
   if (!profile) return
   form.value = {
     display_name: profile.display_name ?? '',
-    date_of_birth: profile.date_of_birth ? new Date(profile.date_of_birth) : null,
+    date_of_birth: parseLocalDate(profile.date_of_birth),
     sex: profile.sex || null,
     weight_kg: profile.weight_kg ? parseFloat(profile.weight_kg) : null,
     height_cm: profile.height_cm ?? null,
@@ -139,9 +129,7 @@ async function handleSave() {
   saveError.value = null
   const payload = {
     ...form.value,
-    date_of_birth: form.value.date_of_birth
-      ? form.value.date_of_birth.toISOString().slice(0, 10)
-      : null,
+    date_of_birth: formatLocalDate(form.value.date_of_birth),
     sex: form.value.sex ?? '',
     fitness_level: form.value.fitness_level ?? '',
     session_duration: form.value.session_duration ?? '',
@@ -153,7 +141,7 @@ async function handleSave() {
     saveError.value = null
     toast.add({ severity: 'success', summary: 'Profile saved', life: 3000 })
   } catch (e) {
-    saveError.value = parseApiError(e)
+    saveError.value = apiErrorMessage(e, 'Failed to save profile. Please try again.')
     toast.add({ severity: 'error', summary: 'Could not save profile', detail: saveError.value, life: 5000 })
   }
 }

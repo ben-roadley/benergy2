@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useWorkoutStore, PHASE } from '../workout'
+import { useAuthStore } from '../auth'
 
 // Mock the workout service
 vi.mock('@/services/workout', () => ({
@@ -41,8 +42,14 @@ describe('useWorkoutStore', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.clearAllMocks()
+    useAuthStore().user = { id: 1 }
+    submitWorkoutResults.mockResolvedValue({})
   })
 
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
   // ---- Initial state ----
   describe('initial state', () => {
     it('starts with no workout and warmup phase', () => {
@@ -377,7 +384,8 @@ describe('useWorkoutStore', () => {
 
       const payload = submitWorkoutResults.mock.calls[0][0]
       expect(payload.workout_id).toBe(1)
-      expect(payload.workout_name).toBe('Full Body')
+      expect(payload.submission_id).toEqual(expect.any(String))
+      expect(payload.completed_at).toEqual(expect.any(String))
       expect(payload.results).toHaveLength(1)
       expect(payload.results[0].nb_reps_actual).toBe(15)
       expect(payload.results[0].weight_actual).toBe(60)
@@ -433,7 +441,7 @@ describe('useWorkoutStore', () => {
     })
 
     it('appends to an existing pending queue rather than overwriting', async () => {
-      const existing = [{ payload: { workout_id: 99 }, ts: 1000 }]
+      const existing = [{ payload: { workout_id: 99, results: [] }, ts: 1000 }]
       localStorage.setItem('benergy-pending-results', JSON.stringify(existing))
       submitWorkoutResults.mockRejectedValue(new Error('server down'))
 
@@ -453,6 +461,120 @@ describe('useWorkoutStore', () => {
       expect(queue[1].payload.workout_id).toBe(1)
 
       vi.useRealTimers()
+    })
+
+    it('persists results before the network request completes', async () => {
+      let finish
+      submitWorkoutResults.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      const store = useWorkoutStore()
+      store.workout = makeWorkout()
+      store.currentStepIndex = 2
+      const request = store.confirmReps(15, 60)
+      const queue = JSON.parse(localStorage.getItem('benergy-pending-results'))
+      expect(queue).toHaveLength(1)
+      expect(queue[0].payload.results[0].exercise_order).toBe(2)
+      expect(queue[0].payload.results[0].set_order).toBe(1)
+      finish({})
+      await request
+      expect(localStorage.getItem('benergy-pending-results')).toBeNull()
+    })
+
+    it('replays old queued results with a stable id and their original completion time', async () => {
+      localStorage.setItem('benergy-pending-results', JSON.stringify([{
+        payload: { workout_id: 1, results: [] }, ts: 1000,
+      }]))
+      const store = useWorkoutStore()
+      await store.retryPendingResults()
+      expect(submitWorkoutResults).toHaveBeenCalledWith(expect.objectContaining({
+        workout_id: 1,
+        submission_id: expect.any(String),
+        completed_at: '1970-01-01T00:00:01.000Z',
+      }))
+      expect(store.pendingCount).toBe(0)
+      expect(localStorage.getItem('benergy-pending-results')).toBeNull()
+    })
+
+    it('keeps expired-token submissions and replays them after login with the same id', async () => {
+      submitWorkoutResults.mockRejectedValueOnce({ response: { status: 401 } })
+      const store = useWorkoutStore()
+      store.workout = makeWorkout()
+      store.currentStepIndex = 2
+      await store.confirmReps(15, 60)
+      expect(submitWorkoutResults).toHaveBeenCalledTimes(1)
+      expect(store.pendingCount).toBe(1)
+      expect(store.submissionError).toBeTruthy()
+      const originalPayload = submitWorkoutResults.mock.calls[0][0]
+      submitWorkoutResults.mockResolvedValue({})
+      await store.retryPendingResults()
+      expect(submitWorkoutResults.mock.calls[1][0]).toEqual(originalPayload)
+      expect(store.pendingCount).toBe(0)
+      expect(store.submissionError).toBeNull()
+    })
+
+    it('does not send another user\'s queued sessions', async () => {
+      localStorage.setItem('benergy-pending-results', JSON.stringify([{
+        user_id: 7, payload: { workout_id: 1, results: [] }, ts: 1000,
+      }]))
+      await useWorkoutStore().retryPendingResults()
+      expect(submitWorkoutResults).not.toHaveBeenCalled()
+      expect(JSON.parse(localStorage.getItem('benergy-pending-results'))).toHaveLength(1)
+    })
+
+    it('does not run concurrent queue replays', async () => {
+      let finish
+      submitWorkoutResults.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+      localStorage.setItem('benergy-pending-results', JSON.stringify([{
+        payload: { workout_id: 1, results: [] }, ts: 1000,
+      }]))
+      const store = useWorkoutStore()
+      const first = store.retryPendingResults()
+      const second = store.retryPendingResults()
+      expect(submitWorkoutResults).toHaveBeenCalledTimes(1)
+      finish({})
+      await Promise.all([first, second])
+    })
+
+    it('retains the saved session and reports local storage failures', async () => {
+      const setItem = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
+        if (key === 'benergy-pending-results') throw new Error('Storage full')
+        return setItem.call(this, key, value)
+      })
+      const store = useWorkoutStore()
+      store.workout = makeWorkout()
+      store.currentStepIndex = 2
+      await store.confirmReps(15, 60)
+      expect(store.submissionError).toContain('Storage full')
+      expect(store.results[0].actualReps).toBe(15)
+      expect(localStorage.getItem('benergy-active-workout')).not.toBeNull()
+      expect(submitWorkoutResults).not.toHaveBeenCalled()
+    })
+
+    it('reports corrupt pending data without overwriting it', async () => {
+      localStorage.setItem('benergy-pending-results', 'not json')
+      const store = useWorkoutStore()
+      await store.retryPendingResults()
+      expect(store.submissionError).toContain('could not be read')
+      expect(localStorage.getItem('benergy-pending-results')).toBe('not json')
+    })
+
+    it('recovers a completed snapshot after a failed local enqueue and reload', async () => {
+      localStorage.setItem('benergy-active-workout', JSON.stringify({
+        phase: PHASE.COMPLETE, workout: makeWorkout(), user_id: 1,
+        submissionId: 'bc4b0951-e9f1-4489-9515-97bbf739dc18',
+        completedAt: '2026-11-09T12:00:00.000Z',
+        results: [{
+          exerciseOrder: 2, setOrder: 1, targetReps: 15, actualReps: 15,
+          targetWeight: 60, actualWeight: 60,
+        }],
+      }))
+      await useWorkoutStore().retryPendingResults()
+      expect(submitWorkoutResults).toHaveBeenCalledWith(expect.objectContaining({
+        submission_id: 'bc4b0951-e9f1-4489-9515-97bbf739dc18',
+        completed_at: '2026-11-09T12:00:00.000Z',
+      }))
+      expect(localStorage.getItem('benergy-active-workout')).toBeNull()
+      expect(localStorage.getItem('benergy-pending-results')).toBeNull()
     })
   })
 })

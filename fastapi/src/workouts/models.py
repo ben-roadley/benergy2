@@ -1,6 +1,7 @@
 from typing import Optional
 import datetime
 import decimal
+from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
@@ -17,7 +18,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel
 
 from ..catalog.models import CatalogExercisedefinition
@@ -61,9 +61,6 @@ class WorkoutWorkout(SQLModel, table=True):
 
     user: "AuthUser" = Relationship(back_populates="workout_workout")
     exercises: list["WorkoutExercise"] = Relationship(back_populates="workout")
-    workout_warmupsuggestion: "WorkoutWarmupsuggestion" = Relationship(
-        back_populates="workout", sa_relationship_kwargs={"uselist": False}
-    )
     workout_workoutlog: list["WorkoutWorkoutlog"] = Relationship(
         back_populates="workout"
     )
@@ -173,47 +170,6 @@ class WorkoutSetofreps(SQLModel, table=True):
     )
 
 
-class WorkoutWarmupsuggestion(SQLModel, table=True):
-    __tablename__ = "workout_warmupsuggestion"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ["workout_id"],
-            ["workout_workout.id"],
-            deferrable=True,
-            initially="DEFERRED",
-            name="workout_warmupsugges_workout_id_5f8efa9f_fk_workout_w",
-        ),
-        PrimaryKeyConstraint("id", name="workout_warmupsuggestion_pkey"),
-        UniqueConstraint("workout_id", name="workout_warmupsuggestion_workout_id_key"),
-    )
-
-    id: int = Field(
-        sa_column=Column(
-            "id",
-            BigInteger,
-            Identity(
-                start=1,
-                increment=1,
-                minvalue=1,
-                maxvalue=9223372036854775807,
-                cycle=False,
-                cache=1,
-            ),
-            primary_key=True,
-        )
-    )
-    exercises_hash: str = Field(
-        sa_column=Column("exercises_hash", String(64), nullable=False)
-    )
-    suggestions: dict = Field(sa_column=Column("suggestions", JSONB, nullable=False))
-    generated_at: datetime.datetime = Field(
-        sa_column=Column("generated_at", DateTime(True), nullable=False)
-    )
-    workout_id: int = Field(sa_column=Column("workout_id", BigInteger, nullable=False))
-
-    workout: "WorkoutWorkout" = Relationship(back_populates="workout_warmupsuggestion")
-
-
 class WorkoutWorkoutlog(SQLModel, table=True):
     __tablename__ = "workout_workoutlog"
     __table_args__ = (
@@ -254,6 +210,7 @@ class WorkoutWorkoutlog(SQLModel, table=True):
     completed_at: datetime.datetime = Field(
         sa_column=Column("completed_at", DateTime(True), nullable=False)
     )
+    submission_id: UUID | None = Field(default=None, unique=True)
     user_id: int = Field(sa_column=Column("user_id", Integer, nullable=False))
     workout_id: int = Field(sa_column=Column("workout_id", BigInteger, nullable=False))
 

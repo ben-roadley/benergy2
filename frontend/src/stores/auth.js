@@ -15,11 +15,16 @@ export const useAuthStore = defineStore('auth', () => {
         token.value = localStorage.getItem(TOKEN_STORAGE_KEY)
       }
 
-      const { data } = await api.get('/session/', {
-          headers: {
-            'Authorization': `Bearer ${token.value}`
-          }})
-      user.value = data.user
+      if (!token.value) {
+        logout()
+        return
+      }
+      const { data } = await api.get('/session/')
+      if (data.isAuthenticated) {
+        user.value = data.user
+      } else {
+        logout()
+      }
     } catch {
       user.value = null
     }
@@ -27,7 +32,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(username, password) {
     const formData = new FormData();
-    formData.append("grant_type", "password"); // or "client_credentials"
+    formData.append("grant_type", "password");
     formData.append("username", username);
     formData.append("password", password);
     const { data } = await api.post('/token/', formData)
@@ -39,7 +44,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = userData.data
   }
 
-  async function logout() {
+  function logout() {
     user.value = null
     token.value = null
     localStorage.removeItem(TOKEN_STORAGE_KEY)

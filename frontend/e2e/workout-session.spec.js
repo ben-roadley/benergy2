@@ -78,34 +78,6 @@ test.describe.serial('Workout Session', () => {
     await expect(page.getByRole('button', { name: 'Go', exact: true })).toBeVisible()
   })
 
-  // ---- Warm-up suggestions ----
-
-  test('shows the warm-up suggestions section with heading and refresh button', async ({ page }) => {
-    await startWorkout(page, workoutName)
-
-    await expect(page.locator('.suggestions-section')).toBeVisible()
-    await expect(page.locator('.suggestions-title')).toContainText('Warm-up ideas')
-    await expect(page.getByRole('button', { name: 'Refresh suggestions' })).toBeVisible()
-  })
-
-  test('shows suggestions or error state (never stays in loading indefinitely)', async ({ page }) => {
-    await page.route('**/warmup-suggestions/', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          suggestions: [
-            { name: 'Arm circles', description: 'Loosens the shoulder girdle.' },
-          ],
-        }),
-      })
-    })
-
-    await startWorkout(page, workoutName)
-
-    await expect(page.locator('.suggestions-list, .suggestions-error')).toBeVisible()
-  })
-
   // ---- Full happy path ----
 
   test('completes the full session and shows results', async ({ page }) => {
@@ -135,5 +107,72 @@ test.describe.serial('Workout Session', () => {
     await expect(page).toHaveURL(/\/workouts\/\d+\/edit/)
     await expect(page.getByText('Editing limited:')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Add exercise' })).not.toBeVisible()
+  })
+
+  test('recovers completed results after an expired session and login', async ({ page }) => {
+    const name = `Expiry E2E ${Date.now()}`
+    await createWorkout(page, name)
+    let resultUrl
+    let queuedPayload
+    await page.route('**/workouts/results/', async (route) => {
+      resultUrl = route.request().url()
+      queuedPayload = route.request().postDataJSON()
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'Could not validate credentials' }),
+      })
+    }, { times: 1 })
+
+    await startWorkout(page, name)
+    await page.getByRole('button', { name: 'Go', exact: true }).click()
+    await page.getByRole('button', { name: 'Done' }).click()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page).toHaveURL(/\/login/)
+    expect(await page.evaluate(() => JSON.parse(
+      localStorage.getItem('benergy-pending-results'),
+    )[0].payload)).toEqual(queuedPayload)
+
+    const uploaded = page.waitForResponse((response) =>
+      response.url() === resultUrl && response.status() === 201,
+    )
+    await login(page)
+    await uploaded
+    await expect.poll(() => page.evaluate(() =>
+      localStorage.getItem('benergy-pending-results'),
+    )).toBeNull()
+    const token = await page.evaluate(() => localStorage.getItem('benergy-access-token'))
+    const logs = await page.request.get(
+      resultUrl.replace('/results/', `/${queuedPayload.workout_id}/logs/`),
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    expect(logs.ok()).toBe(true)
+    expect(await logs.json()).toHaveLength(1)
+  })
+
+  test('retries a lost response without creating a duplicate workout log', async ({ page }) => {
+    const name = `Retry E2E ${Date.now()}`
+    await createWorkout(page, name)
+    let originalPayload
+    let resultUrl
+    await page.route('**/workouts/results/', async (route) => {
+      resultUrl = route.request().url()
+      originalPayload = route.request().postDataJSON()
+      const response = await route.fetch()
+      expect(response.status()).toBe(201)
+      await route.abort('failed')
+    }, { times: 1 })
+
+    await runFullSession(page, name)
+    await expect.poll(() => page.evaluate(() =>
+      localStorage.getItem('benergy-pending-results'),
+    )).toBeNull()
+    const token = await page.evaluate(() => localStorage.getItem('benergy-access-token'))
+    const logs = await page.request.get(
+      resultUrl.replace('/results/', `/${originalPayload.workout_id}/logs/`),
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    expect(logs.ok()).toBe(true)
+    expect(await logs.json()).toHaveLength(1)
   })
 })

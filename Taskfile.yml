@@ -142,6 +142,28 @@ tasks:
     cmds:
       - "{{.COMPOSE}} {{.COMPOSE_FILES}} exec {{.BACK}} python -m pytest --cov-fail-under=100 {{.CLI_ARGS}}"
 
+  b:migrate:
+    desc: Apply additive database migrations (safe to rerun)
+    dotenv: *DEV_DOTENV
+    cmds:
+      - >-
+        {{.COMPOSE}} {{.COMPOSE_FILES}} exec {{.BACK}} python -c
+        "from pathlib import Path; from src.database import engine;
+        connection = engine.connect();
+        [connection.exec_driver_sql(path.read_text()) for path in sorted(Path('sql').glob('*.sql'))];
+        connection.commit(); connection.close()"
+
+  prod:b:migrate:
+    desc: Apply additive database migrations using the latest production image
+    dotenv: *PROD_DOTENV
+    cmds:
+      - >-
+        {{.COMPOSE}} {{.COMPOSE_FILES_PROD}} run --rm --no-deps --pull always {{.BACK}} python -c
+        "from pathlib import Path; from src.database import engine;
+        connection = engine.connect();
+        [connection.exec_driver_sql(path.read_text()) for path in sorted(Path('sql').glob('*.sql'))];
+        connection.commit(); connection.close()"
+
   b:lint:
     desc: Run FastAPI linters (isort, black, flake8)
     dotenv: *DEV_DOTENV

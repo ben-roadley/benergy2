@@ -213,6 +213,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchWorkout, createWorkout, updateWorkout, patchWorkout, searchExerciseDefinitions } from '@/services/workout'
+import { apiErrorMessage } from '@/services/apiErrors'
 import AutoComplete from 'primevue/autocomplete'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
@@ -406,9 +407,7 @@ async function handleSave() {
     }
     router.push('/workouts/manage')
   } catch (err) {
-    if (err.response?.data) {
-      errors.value = { exercises: 'Save failed. Please check your input.' }
-    }
+    errors.value = { exercises: apiErrorMessage(err, 'Save failed. Please try again.') }
   } finally {
     saving.value = false
   }

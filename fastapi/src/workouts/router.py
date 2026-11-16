@@ -16,7 +16,6 @@ from .schemas import (
     WorkoutUpdatePayload,
     WorkoutPutPayload,
     WorkoutResultPayload,
-    WarmupSuggestionsResponse,
 )
 from .services import (
     compute_volume_insights,
@@ -28,11 +27,6 @@ from .services import (
     get_workout_logs,
     update_workout_from_payload,
     workout_log_create,
-)
-from .warmup_suggestions_service import (
-    WarmupSuggestionError,
-    get_or_generate_warmup_suggestions,
-    force_regenerate_warmup_suggestions,
 )
 
 router = APIRouter(prefix="/workouts", tags=["workouts"])
@@ -56,7 +50,7 @@ def create_workout(
     exercises_data = [ex.model_dump() for ex in payload.exercises]
 
     try:
-        return create_workout_with_exercises(
+        result = create_workout_with_exercises(
             session=session,
             user_id=current_user.id,
             workout_data=workout_data,
@@ -64,6 +58,7 @@ def create_workout(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    return result
 
 
 @router.get("/last-session/")
@@ -149,7 +144,7 @@ def replace_workout(
     exercises_data = [ex.model_dump() for ex in payload.exercises]
 
     try:
-        return update_workout_from_payload(
+        result = update_workout_from_payload(
             session=session,
             workout=workout,
             workout_data=workout_data,
@@ -157,6 +152,7 @@ def replace_workout(
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    return result
 
 
 @router.patch("/{workout_id}/", response_model=WorkoutWithExercisesDetails)
@@ -175,15 +171,15 @@ def update_workout(
     workout_data = {}
     if payload.name is not None:
         workout_data["name"] = payload.name
-    if payload.description is not None:
+    if "description" in payload.model_fields_set:
         workout_data["description"] = payload.description
 
     exercises_data = None
     if payload.exercises is not None:
-        exercises_data = [ex.model_dump() for ex in payload.exercises]
+        exercises_data = [ex.model_dump(exclude_unset=True) for ex in payload.exercises]
 
     try:
-        return update_workout_from_payload(
+        result = update_workout_from_payload(
             session=session,
             workout=workout,
             workout_data=workout_data,
@@ -191,73 +187,7 @@ def update_workout(
         )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
-
-
-@router.get(
-    "/{workout_id}/warmup-suggestions/", response_model=WarmupSuggestionsResponse
-)
-def fetch_warmup_suggestions(
-    workout_id: int,
-    current_user: Annotated[User, Depends(get_current_active_user)],
-    session: Session = Depends(get_session),
-):
-    workout = get_workout(
-        user_id=current_user.id, workout_id=workout_id, session=session
-    )
-    if not workout:
-        raise HTTPException(status_code=404, detail="Workout not found.")
-
-    try:
-        profile = get_or_create_profile(user_id=current_user.id, session=session)
-    except Exception:
-        profile = None
-
-    try:
-        suggestion = get_or_generate_warmup_suggestions(
-            workout=workout, profile=profile, session=session
-        )
-    except WarmupSuggestionError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
-
-    return WarmupSuggestionsResponse(
-        suggestions=suggestion.suggestions,
-        generated_at=suggestion.generated_at,
-    )
-
-
-@router.post(
-    "/{workout_id}/warmup-suggestions/", response_model=WarmupSuggestionsResponse
-)
-def regenerate_warmup_suggestions(
-    workout_id: int,
-    current_user: Annotated[User, Depends(get_current_active_user)],
-    session: Session = Depends(get_session),
-):
-    workout = get_workout(
-        user_id=current_user.id, workout_id=workout_id, session=session
-    )
-    if not workout:
-        raise HTTPException(status_code=404, detail="Workout not found.")
-
-    try:
-        profile = get_or_create_profile(user_id=current_user.id, session=session)
-    except Exception:
-        profile = None
-
-    try:
-        suggestion = force_regenerate_warmup_suggestions(
-            workout=workout, profile=profile, session=session
-        )
-    except WarmupSuggestionError as exc:
-        print(
-            f"Error generating warmup suggestions: {exc}"
-        )  # Log the error for debugging
-        raise HTTPException(status_code=503, detail=str(exc))
-
-    return WarmupSuggestionsResponse(
-        suggestions=suggestion.suggestions,
-        generated_at=suggestion.generated_at,
-    )
+    return result
 
 
 @router.post("/results/", status_code=201)
@@ -272,6 +202,8 @@ def submit_workout_results(
             workout_id=payload.workout_id,
             results=payload.results,
             session=session,
+            submission_id=payload.submission_id,
+            completed_at=payload.completed_at,
         )
     except ValueError as exc:
         status_code = 404 if str(exc).endswith("not found.") else 400

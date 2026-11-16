@@ -3,6 +3,7 @@
     <h1 class="home-title">Manage Workouts</h1>
 
     <div v-if="loading" class="loading-text">Loading workouts...</div>
+    <div v-else-if="loadError" role="alert">{{ loadError }}</div>
 
     <div v-else-if="workouts.length === 0" class="empty-state">
       <p class="empty-text">No workouts yet.</p>
@@ -13,7 +14,6 @@
         @click="router.push('/workouts/new')"
       />
     </div>
-
     <div v-else class="workout-list">
       <div v-for="w in workouts" :key="w.id" class="workout-item">
         <div class="workout-item-row">
@@ -42,16 +42,19 @@
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchWorkouts } from '@/services/workout'
+import { apiErrorMessage } from '@/services/apiErrors'
 import Button from 'primevue/button'
 
 const router = useRouter()
 const workouts = ref([])
 const loading = ref(true)
-
+const loadError = ref('')
 
 onMounted(async () => {
   try {
     workouts.value = await fetchWorkouts()
+  } catch (error) {
+    loadError.value = apiErrorMessage(error, 'Could not load workouts.')
   } finally {
     loading.value = false
   }

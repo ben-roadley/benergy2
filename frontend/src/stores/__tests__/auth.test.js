@@ -29,6 +29,7 @@ describe('useAuthStore', () => {
   // ---- checkSession ----
   describe('checkSession', () => {
     it('sets user when session is authenticated', async () => {
+      localStorage.setItem('benergy-access-token', 'test-access-token')
       api.get.mockResolvedValue({
         data: { isAuthenticated: true, user: { username: 'ben' } },
       })
@@ -36,14 +37,13 @@ describe('useAuthStore', () => {
       const store = useAuthStore()
       await store.checkSession()
 
-      expect(api.get).toHaveBeenCalledWith('/session/', {
-        headers: { Authorization: 'Bearer null' },
-      })
+      expect(api.get).toHaveBeenCalledWith('/session/')
       expect(store.user).toEqual({ username: 'ben' })
       expect(store.isAuthenticated).toBe(true)
     })
 
     it('clears user when session is not authenticated', async () => {
+      localStorage.setItem('benergy-access-token', 'expired-token')
       api.get.mockResolvedValue({
         data: { isAuthenticated: false, user: null },
       })
@@ -54,9 +54,11 @@ describe('useAuthStore', () => {
 
       expect(store.user).toBeNull()
       expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('benergy-access-token')).toBeNull()
     })
 
     it('clears user on network error', async () => {
+      localStorage.setItem('benergy-access-token', 'test-access-token')
       api.get.mockRejectedValue(new Error('Network Error'))
 
       const store = useAuthStore()
@@ -64,6 +66,12 @@ describe('useAuthStore', () => {
       await store.checkSession()
 
       expect(store.user).toBeNull()
+    })
+
+    it('does not send an unauthenticated session request', async () => {
+      const store = useAuthStore()
+      await store.checkSession()
+      expect(api.get).not.toHaveBeenCalled()
     })
   })
 

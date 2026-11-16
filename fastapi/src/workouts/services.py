@@ -1,4 +1,5 @@
 import datetime
+from uuid import UUID
 from typing import Optional, Tuple, Dict, List
 from sqlmodel import Session, select
 
@@ -21,7 +22,12 @@ from .models import WorkoutExercise as Exercise
 
 
 def workout_log_create(
-    user_id: int, workout_id: int, results: list[WorkoutResultItem], session: Session
+    user_id: int,
+    workout_id: int,
+    results: list[WorkoutResultItem],
+    session: Session,
+    submission_id: UUID | None = None,
+    completed_at: datetime.datetime | None = None,
 ) -> WorkoutLog:
     """Create a WorkoutLog and WorkoutLogEntry rows from a results payload.
 
@@ -31,8 +37,25 @@ def workout_log_create(
     if workout is None:
         raise ValueError(f"Workout {workout_id} not found.")
 
-    now = datetime.datetime.now(datetime.timezone.utc)
-    log = WorkoutLog(user_id=user_id, workout_id=workout.id, completed_at=now)
+    if submission_id is not None:
+        # Serialize retries for the same workout, including concurrent requests.
+        session.exec(
+            select(Workout.id).where(Workout.id == workout.id).with_for_update()
+        ).one()
+        existing = session.exec(
+            select(WorkoutLog).where(WorkoutLog.submission_id == submission_id)
+        ).one_or_none()
+        if existing is not None:
+            if existing.user_id != user_id or existing.workout_id != workout_id:
+                raise ValueError("Submission ID is already in use.")
+            return existing
+
+    log = WorkoutLog(
+        user_id=user_id,
+        workout_id=workout.id,
+        completed_at=completed_at or datetime.datetime.now(datetime.timezone.utc),
+        submission_id=submission_id,
+    )
     session.add(log)
     session.flush()
 
@@ -372,6 +395,12 @@ def validate_allowed_update(
                 f"Cannot change exercise definition or order for exercise #{index}.",
             )
 
+        if (
+            "rest_time_after" in incoming_exercise
+            and incoming_exercise["rest_time_after"] != db_exercise.rest_time_after
+        ):
+            return False, "Cannot change exercise rest time when training logs exist."
+
         incoming_sets = incoming_exercise.get("sets_of_reps") or []
         existing_sets = list(
             session.exec(
@@ -542,6 +571,11 @@ def update_workout_from_payload(
             session=session, workout=workout, exercises_data=exercises_data
         )
     else:
+        if workout_data:
+            raise ValueError(
+                "Workout cannot be edited because training logs exist; "
+                "only SetOfReps nb_reps/weight may be updated."
+            )
         ok, msg = validate_allowed_update(
             session=session, workout=workout, exercises_data=exercises_data
         )

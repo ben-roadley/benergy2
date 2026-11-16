@@ -21,7 +21,12 @@ def get_user(username: str, session: Session) -> UserWithPassword:
     results = session.exec(statement).all()
 
     if len(results) == 1:
-        return UserWithPassword(**results[0].model_dump())
+        user = results[0]
+        profile = user.users_userprofile
+        return UserWithPassword(
+            **user.model_dump(),
+            display_name=profile.display_name if profile else "",
+        )
     else:
         raise ValueError(
             f"User with username '{username}' not found or multiple users with the same username found."

@@ -68,6 +68,7 @@ class User(BaseModel):
     username: str
     email: str
     is_active: bool
+    display_name: str = ""
 
 
 class UserWithPassword(User):

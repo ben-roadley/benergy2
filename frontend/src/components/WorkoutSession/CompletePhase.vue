@@ -1,6 +1,11 @@
 <template>
   <div class="phase-section">
     <h1 class="complete-title">Workout Complete 💪</h1>
+    <Message v-if="ws.sendingResults" severity="info">Saving your results...</Message>
+    <Message v-else-if="ws.submissionError" severity="warn">
+      {{ ws.submissionError }}
+      <Button label="Retry saving results" @click="ws.sendResults()" />
+    </Message>
 
     <div class="results-container">
       <div v-for="(group, exName) in ws.groupedResults" :key="exName" class="result-group">
@@ -25,6 +30,7 @@
 
 <script setup>
 import Button from 'primevue/button'
+import Message from 'primevue/message'
 import { useWorkoutStore } from '@/stores/workout'
 
 import './session.css'

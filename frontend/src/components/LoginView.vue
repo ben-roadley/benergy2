@@ -24,6 +24,7 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { apiErrorMessage } from '@/services/apiErrors'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
 import InputText from 'primevue/inputtext'
@@ -43,9 +44,12 @@ async function handleLogin() {
   loading.value = true
   try {
     await auth.login(username.value, password.value)
-    router.push('/')
+    const redirect = router.currentRoute.value.query.redirect
+    router.push(typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
+      ? redirect
+      : '/')
   } catch (e) {
-    error.value = e.response?.data?.error || 'Login failed.'
+    error.value = apiErrorMessage(e, 'Login failed.')
   } finally {
     loading.value = false
   }

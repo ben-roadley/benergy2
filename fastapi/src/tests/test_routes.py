@@ -22,14 +22,9 @@ and protected-route coverage verifies unauthenticated access is rejected.
 Currently not covered:
 - POST /profile/clear/
 - PATCH /profile/
-- POST /workouts/ success and service-error paths
 - GET /workouts/last-session/
 - GET /workouts/{workout_id}/insights/volume/
 - GET /workouts/{workout_id}/logs/
-- PUT /workouts/{workout_id}/
-- PATCH /workouts/{workout_id}/
-- GET /workouts/{workout_id}/warmup-suggestions/
-- POST /workouts/{workout_id}/warmup-suggestions/
 - POST /workouts/results/
 
 Priority for future route coverage:
@@ -39,8 +34,7 @@ Priority for future route coverage:
 - Workout logs/results: protect persisted training data from cross-user access or
   writes.
 - Insights: verify route-level ownership checks and response serialization.
-- Warm-up suggestions: verify successful responses and external-service failures.
-- Explicit 404, 400, 403, and 503 branches: ensure HTTP error contracts remain
+- Explicit 404, 400, and 403 branches: ensure HTTP error contracts remain
   stable for the frontend.
 
 The route suite should not duplicate every service test. Its purpose is to verify
@@ -60,6 +54,7 @@ from src.dependencies import get_session
 from src.main import app
 from src.users.schemas import User
 from src.workouts import router as workouts_router
+from src.workouts.schemas import WorkoutWithExercisesDetails
 
 
 @pytest.fixture
@@ -87,6 +82,53 @@ def test_all_expected_routers_are_registered():
     } <= paths
 
 
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_removed_warmup_suggestion_endpoints_return_404(client, method):
+    test_client, _, _ = client
+    response = getattr(test_client, method)("/workouts/3/warmup-suggestions/")
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("method", ["post", "put"])
+@pytest.mark.parametrize("success", [True, False])
+def test_saving_workouts_returns_service_result_or_validation_error(
+    client, monkeypatch, method, success
+):
+    test_client, _, user = client
+    result = WorkoutWithExercisesDetails(
+        id=3,
+        name="Workout",
+        description="",
+        user=user,
+        exercises=[],
+    )
+    monkeypatch.setattr(
+        workouts_router, "get_workout", Mock(return_value=SimpleNamespace(id=3))
+    )
+    service = Mock(
+        return_value=result,
+        side_effect=None if success else ValueError("Invalid workout"),
+    )
+    monkeypatch.setattr(
+        workouts_router,
+        (
+            "create_workout_with_exercises"
+            if method == "post"
+            else "update_workout_from_payload"
+        ),
+        service,
+    )
+    response = getattr(test_client, method)(
+        "/workouts/" if method == "post" else "/workouts/3/",
+        json={"name": "Workout", "exercises": []},
+    )
+    if success:
+        assert response.status_code == (201 if method == "post" else 200)
+        assert response.json()["id"] == result.id
+    else:
+        assert response.status_code == (400 if method == "post" else 403)
+
+
 def test_protected_route_rejects_missing_credentials():
     app.dependency_overrides.clear()
 
@@ -107,6 +149,7 @@ def test_users_me_uses_dependency_override_and_serializes_response(client):
         "username": "route-user",
         "email": "route@example.com",
         "is_active": True,
+        "display_name": "",
     }
 
 
@@ -155,6 +198,52 @@ def test_session_route_returns_authenticated_state(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {"isAuthenticated": True, "user": {"id": 7}}
+
+
+def test_workout_patch_normalizes_explicit_null_description(client, monkeypatch):
+    test_client, session, user = client
+    workout = SimpleNamespace(id=3)
+    monkeypatch.setattr(workouts_router, "get_workout", Mock(return_value=workout))
+    update = Mock(
+        return_value={
+            "id": 3,
+            "name": "Workout",
+            "description": "",
+            "user": user,
+            "exercises": [],
+        }
+    )
+    monkeypatch.setattr(workouts_router, "update_workout_from_payload", update)
+    response = test_client.patch("/workouts/3/", json={"description": None})
+    assert response.status_code == 200
+    assert response.json()["description"] == ""
+    update.assert_called_once_with(
+        session=session,
+        workout=workout,
+        workout_data={"description": ""},
+        exercises_data=None,
+    )
+
+
+def test_result_route_passes_submission_identity_and_time(client, monkeypatch):
+    test_client, session, user = client
+    create_log = Mock()
+    monkeypatch.setattr(workouts_router, "workout_log_create", create_log)
+    response = test_client.post(
+        "/workouts/results/",
+        json={
+            "workout_id": 3,
+            "results": [],
+            "submission_id": "bc4b0951-e9f1-4489-9515-97bbf739dc18",
+            "completed_at": "2026-11-09T12:00:00Z",
+        },
+    )
+    assert response.status_code == 201
+    kwargs = create_log.call_args.kwargs
+    assert str(kwargs["submission_id"]) == "bc4b0951-e9f1-4489-9515-97bbf739dc18"
+    assert kwargs["completed_at"].isoformat() == "2026-11-09T12:00:00+00:00"
+    assert kwargs["user_id"] == user.id
+    assert kwargs["session"] is session
 
 
 def test_profile_route_serializes_protected_response(client, monkeypatch):

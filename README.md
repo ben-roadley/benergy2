@@ -9,14 +9,12 @@ Main features:
 - User profile (personal info, fitness level, goals, equipment, lifestyle) — foundation for future AI workout advice
 - Workout editor with catalog-backed exercise autocomplete (873 exercise definitions, rich search with category/equipment/muscles)
 - Live workout mode (timers for warm-up and resting, count sets/reps)
-- AI-generated warm-up suggestions during the warm-up phase (HuggingFace inference api for now, self-hosted via llama.cpp in the future)
 - Workout session logging, history viewer (per-workout table of past sessions with reps and weights), and stagnation detection
 - Workout Insights: volume-over-time charts (sets × reps × weight) per exercise and as a global total, with bodyweight fallback from user profile
 
 Tech stack:
 
 - REST API backend (FastAPI with SQLModel) and Vite frontend (Vue)
-- LLM integration via OpenAI-compatible SDK
 - Container-first dev workflow with `Taskfile.yml` wrappers
 
 => This is a small, container-first monorepo: a FastAPI backend (`fastapi/`) and a Vite frontend (`frontend/`). Built for local development with `Taskfile.yml` wrappers and Docker Compose. 🧰🚀
@@ -49,6 +47,37 @@ The FastAPI service is available at `http://localhost:8888`. Interactive OpenAPI
 Notes:
 - Use `.env.dev` for development and `.env.prod` for production.
 - The FastAPI container is named `fastapi` and runs `uvicorn src.main:app`.
+
+The warm-up phase provides a timer and a Go button; it does not use an AI provider.
+No AI API key is required. Previously configured provider keys can be removed from
+your local environment files. Existing suggestion-cache tables are no longer used
+and are left untouched to avoid a destructive database migration.
+
+**Workout result recovery and database upgrade**
+
+Before using this version with an existing database, back it up and apply the
+additive migration for idempotent workout submissions:
+
+```bash
+task b:migrate
+```
+
+This requires a running development FastAPI container. In production, with the
+database running and the new release image published, run `task prod:b:migrate`
+before `task prod:deploy`. Both migration commands are safe to rerun and preserve
+existing workout logs.
+
+Completed workouts are saved on this browser before upload. Pending results are
+retried after login, on application reload, when connectivity returns, or via
+the retry button. Expired tokens redirect to login without deleting the active
+workout or pending results. Retries reuse a submission ID, so a lost response
+does not create duplicate logs. Do not clear browser storage until uploads finish.
+Legacy pending results are upgraded on their next retry; they cannot be
+deduplicated against logs uploaded before submission IDs existed.
+
+Optional PostgreSQL regression tests use `TEST_DATABASE_URL` and create/drop
+their own temporary schemas. The configured database account needs schema
+creation privileges. Without that variable, these tests are skipped.
 
 **Frontend (local dev)**
 - If you prefer running frontend tools locally, use the `task` wrappers:
