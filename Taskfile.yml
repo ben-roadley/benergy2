@@ -174,6 +174,35 @@ tasks:
 
 
   # --------------------
+  # Java Mieux API (Spring Boot)
+  # --------------------
+  jm:shell:
+    desc: Interactive shell inside the Java Mieux API container
+    dotenv: *DEV_DOTENV
+    interactive: true
+    cmds:
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} exec java-mieux-api bash"
+
+  jm:test:
+    desc: Run Java Mieux API tests (Maven)
+    dotenv: *DEV_DOTENV
+    cmds:
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} exec java-mieux-api ./mvnw -B test {{.CLI_ARGS}}"
+  
+  jm:up:
+    desc: Start the Java Mieux API container
+    dotenv: *DEV_DOTENV
+    cmds:
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} up -d --build java-mieux-api"
+  
+  jm:logs:
+    desc: Show logs for the Java Mieux API container
+    dotenv: *DEV_DOTENV
+    cmds:
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} logs -f java-mieux-api"
+
+
+  # --------------------
   # Exercise catalog API (Spring Boot)
   # --------------------
   c:shell:
