@@ -27,6 +27,24 @@ services:
     environment:
       # .env.dev sets DEBUG for Django; Spring would read it as its own debug flag
       - DEBUG=false
+    depends_on:
+      db:
+        condition: service_healthy
+  java-mieux-test-db:
+    image: postgres:17
+    profiles:
+      - test
+    environment:
+      POSTGRES_DB: java_mieux_test
+      POSTGRES_USER: ${SQL_USER:?SQL_USER is required}
+      POSTGRES_PASSWORD: ${SQL_PASSWORD:?SQL_PASSWORD is required}
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
   exercise-catalog-api:
     build: ./exercise-catalog-api
     working_dir: /usr/src/exercise-catalog-api

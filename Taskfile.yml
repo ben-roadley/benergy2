@@ -187,7 +187,9 @@ tasks:
     desc: Run Java Mieux API tests (Maven)
     dotenv: *DEV_DOTENV
     cmds:
-      - "{{.COMPOSE}} {{.COMPOSE_FILES}} exec java-mieux-api ./mvnw -B test {{.CLI_ARGS}}"
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} --profile test up -d --wait java-mieux-test-db"
+      - "{{.COMPOSE}} {{.COMPOSE_FILES}} --profile test run --rm --no-deps java-mieux-api ./mvnw -B test {{.CLI_ARGS}}"
+
   
   jm:up:
     desc: Start the Java Mieux API container
